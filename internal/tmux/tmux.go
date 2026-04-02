@@ -3,6 +3,7 @@ package tmux
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -97,4 +98,49 @@ func RemoveSourceFileLine(tmuxConfPath, keybindingsPath string) error {
 	// Ensure we don't leave a trailing blank line from the removal
 	result = strings.TrimRight(result, "\n") + "\n"
 	return os.WriteFile(tmuxConfPath, []byte(result), 0644)
+}
+
+// OpenPopup opens shellCmd in a tmux popup. If not inside tmux, runs it directly.
+func OpenPopup(shellCmd string) error {
+	if os.Getenv("TMUX") == "" {
+		return runDirect(shellCmd)
+	}
+	c := exec.Command("tmux", "popup", "-E", "-w", "80%", "-h", "80%", shellCmd)
+	return c.Run()
+}
+
+// OpenSession switches to or creates a named fullscreen tmux session running shellCmd.
+// If the session already exists, switches to it without changing what's running.
+// If not inside tmux, runs shellCmd directly.
+func OpenSession(name, shellCmd string) error {
+	if os.Getenv("TMUX") == "" {
+		return runDirect(shellCmd)
+	}
+	check := exec.Command("tmux", "has-session", "-t", name)
+	if check.Run() != nil {
+		// Session doesn't exist — create it detached
+		create := exec.Command("tmux", "new-session", "-d", "-s", name, shellCmd)
+		if out, err := create.CombinedOutput(); err != nil {
+			return fmt.Errorf("creating tmux session %q: %w\n%s", name, err, out)
+		}
+	}
+	sw := exec.Command("tmux", "switch-client", "-t", name)
+	if out, err := sw.CombinedOutput(); err != nil {
+		return fmt.Errorf("switching to tmux session %q: %w\n%s", name, err, out)
+	}
+	return nil
+}
+
+// EditorCmd builds a shell command string to open path in editor.
+func EditorCmd(editor, path string) string {
+	return editor + " '" + path + "'"
+}
+
+// runDirect runs shellCmd via sh -c with stdio inherited from the parent process.
+func runDirect(shellCmd string) error {
+	c := exec.Command("sh", "-c", shellCmd)
+	c.Stdin = os.Stdin
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	return c.Run()
 }
