@@ -8,19 +8,19 @@ import (
 	"strings"
 )
 
-const keybindings = `bind -n M-g run-shell "kit open todo"
-bind -n M-G run-shell "kit flush todo && kit open todo --list"
-bind -n M-f run-shell "kit open notes"
-bind -n M-F run-shell "kit open notes --new"
-bind -n M-d run-shell "kit open junk"
-bind -n M-D run-shell "kit open junk --new"
-bind -n M-s run-shell "kit open calc"
-bind -n M-S run-shell "kit flush calc && kit open calc"
-`
-
-// KeybindingsContent returns the tmux keybinding config as a string.
-func KeybindingsContent() string {
-	return keybindings
+// KeybindingsContent returns the tmux keybinding config as a string,
+// with the absolute path to the kit binary embedded so tmux's shell
+// environment doesn't need kit in PATH.
+func KeybindingsContent(kitBin string) string {
+	return fmt.Sprintf(`bind -n M-g run-shell "%[1]s open todo"
+bind -n M-G run-shell "%[1]s flush todo && %[1]s open todo --list"
+bind -n M-f run-shell "%[1]s open notes"
+bind -n M-F run-shell "%[1]s open notes --new"
+bind -n M-d run-shell "%[1]s open junk"
+bind -n M-D command-prompt -p "topic:,item:" "run-shell '%[1]s open junk --topic=%%1 --item=%%2'"
+bind -n M-s run-shell "%[1]s open calc"
+bind -n M-S run-shell "%[1]s flush calc && %[1]s open calc"
+`, kitBin)
 }
 
 // KeybindingsFilePath returns ~/.config/kit/keybindings.tmux.
@@ -33,11 +33,11 @@ func KeybindingsFilePath() (string, error) {
 }
 
 // WriteKeybindingsFile writes the keybinding config to path, creating parent dirs as needed.
-func WriteKeybindingsFile(path string) error {
+func WriteKeybindingsFile(path, kitBin string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("creating keybindings dir: %w", err)
 	}
-	return os.WriteFile(path, []byte(keybindings), 0644)
+	return os.WriteFile(path, []byte(KeybindingsContent(kitBin)), 0644)
 }
 
 // SourceFileLine returns the line to add to ~/.tmux.conf.
@@ -109,6 +109,43 @@ func OpenPopup(shellCmd string) error {
 	return c.Run()
 }
 
+// OpenPopupTracked opens shellCmd in a tmux popup and writes the popup's pane ID
+// to paneFile on startup. Deletes paneFile when the popup closes.
+// If not inside tmux, runs shellCmd directly (no paneFile is written).
+func OpenPopupTracked(shellCmd, paneFile string) error {
+	if os.Getenv("TMUX") == "" {
+		return runDirect(shellCmd)
+	}
+	// The wrapper records the popup's own pane ID, then runs the real command.
+	// The trap ensures the pane file is cleaned up even if the command exits abnormally.
+	wrapped := fmt.Sprintf(
+		"tmux display-message -p '#{pane_id}' > '%s'; trap 'rm -f \"%s\"' EXIT; %s",
+		paneFile, paneFile, shellCmd,
+	)
+	c := exec.Command("tmux", "popup", "-E", "-w", "80%", "-h", "80%", wrapped)
+	return c.Run()
+}
+
+// KillTrackedPopup reads paneFile and kills the recorded tmux pane.
+// Safe to call when no popup is open — missing or empty paneFile is a no-op.
+func KillTrackedPopup(paneFile string) error {
+	data, err := os.ReadFile(paneFile)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading pane file: %w", err)
+	}
+	paneID := strings.TrimSpace(string(data))
+	if paneID == "" {
+		return nil
+	}
+	os.Remove(paneFile)
+	// Ignore error — pane may have already closed normally.
+	exec.Command("tmux", "kill-pane", "-t", paneID).Run()
+	return nil
+}
+
 // OpenSession switches to or creates a named fullscreen tmux session running shellCmd.
 // If the session already exists, switches to it without changing what's running.
 // If not inside tmux, runs shellCmd directly.
@@ -136,7 +173,13 @@ func EditorCmd(editor, path string) string {
 	return editor + " '" + path + "'"
 }
 
-// runDirect runs shellCmd via sh -c with stdio inherited from the parent process.
+// RunDirect runs shellCmd via sh -c with stdio inherited from the parent process.
+// Use this when already inside a popup or session and no further wrapping is needed.
+func RunDirect(shellCmd string) error {
+	return runDirect(shellCmd)
+}
+
+// runDirect is the unexported implementation.
 func runDirect(shellCmd string) error {
 	c := exec.Command("sh", "-c", shellCmd)
 	c.Stdin = os.Stdin

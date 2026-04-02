@@ -135,10 +135,16 @@ func runInit(cmd *cobra.Command, args []string) error {
 
 // --- kit setup ---
 
+var setupNonInteractive bool
+
 var setupCmd = &cobra.Command{
 	Use:   "setup",
 	Short: "Interactive setup wizard",
 	RunE:  runSetup,
+}
+
+func init() {
+	setupCmd.Flags().BoolVar(&setupNonInteractive, "non-interactive", false, "Regenerate keybindings from existing config without prompting")
 }
 
 func runSetup(cmd *cobra.Command, args []string) error {
@@ -147,37 +153,46 @@ func runSetup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	cfg.Editor, err = prompt("Editor", cfg.Editor)
-	if err != nil {
-		return err
-	}
-	cfg.Timezone, err = prompt("Timezone", cfg.Timezone)
-	if err != nil {
-		return err
-	}
-	cfg.DataDir, err = prompt("Data directory", cfg.DataDir)
-	if err != nil {
-		return err
-	}
+	if !setupNonInteractive {
+		cfg.Editor, err = prompt("Editor", cfg.Editor)
+		if err != nil {
+			return err
+		}
+		cfg.Timezone, err = prompt("Timezone", cfg.Timezone)
+		if err != nil {
+			return err
+		}
+		cfg.DataDir, err = prompt("Data directory", cfg.DataDir)
+		if err != nil {
+			return err
+		}
 
-	if err := config.Save(cfg); err != nil {
-		return fmt.Errorf("saving config: %w", err)
+		if err := config.Save(cfg); err != nil {
+			return fmt.Errorf("saving config: %w", err)
+		}
+		fmt.Println("Wrote .kitrc")
 	}
-	fmt.Println("Wrote .kitrc")
 
 	keybindingsPath, err := tmux.KeybindingsFilePath()
 	if err != nil {
 		return err
 	}
-	if err := tmux.WriteKeybindingsFile(keybindingsPath); err != nil {
+	self, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("finding kit binary: %w", err)
+	}
+	if err := tmux.WriteKeybindingsFile(keybindingsPath, self); err != nil {
 		return fmt.Errorf("writing keybindings: %w", err)
 	}
-	fmt.Printf("Wrote keybindings to %s\n", keybindingsPath)
-
 	tmuxConfPath, err := tmux.TmuxConfPath()
 	if err != nil {
 		return err
 	}
+	if setupNonInteractive {
+		fmt.Printf("Wrote keybindings to %s\n", keybindingsPath)
+		return nil
+	}
+
 	sourceLine := tmux.SourceFileLine(keybindingsPath)
 	fmt.Printf("\nAdd this line to %s:\n  %s\n\n", tmuxConfPath, sourceLine)
 
@@ -204,8 +219,11 @@ func runSetup(cmd *cobra.Command, args []string) error {
 // --- kit open ---
 
 var (
-	openList bool
-	openNew  bool
+	openList  bool
+	openStage bool
+	openNew   bool
+	openTopic string
+	openItem  string
 )
 
 var openCmd = &cobra.Command{
@@ -221,8 +239,17 @@ var openCmd = &cobra.Command{
 		if openList {
 			flags = append(flags, "--list")
 		}
+		if openStage {
+			flags = append(flags, "--stage")
+		}
 		if openNew {
 			flags = append(flags, "--new")
+		}
+		if openTopic != "" {
+			flags = append(flags, "--topic="+openTopic)
+		}
+		if openItem != "" {
+			flags = append(flags, "--item="+openItem)
 		}
 		switch args[0] {
 		case "todo":
@@ -241,7 +268,10 @@ var openCmd = &cobra.Command{
 
 func init() {
 	openCmd.Flags().BoolVar(&openList, "list", false, "Open the combined list (todo only)")
-	openCmd.Flags().BoolVar(&openNew, "new", false, "Create a new file (notes, junk)")
+	openCmd.Flags().BoolVar(&openStage, "stage", false, "Open the staging file (todo only)")
+	openCmd.Flags().BoolVar(&openNew, "new", false, "Prompt for topic/item and create a new junk file (CLI fallback)")
+	openCmd.Flags().StringVar(&openTopic, "topic", "", "Topic for new junk file (default: scratch)")
+	openCmd.Flags().StringVar(&openItem, "item", "", "Item name for new junk file (default: item)")
 }
 
 // --- kit flush ---
@@ -347,7 +377,11 @@ var tmuxConfCmd = &cobra.Command{
 	Use:   "tmux-conf",
 	Short: "Print the tmux keybinding config to stdout",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		fmt.Print(tmux.KeybindingsContent())
+		self, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("finding kit binary: %w", err)
+		}
+		fmt.Print(tmux.KeybindingsContent(self))
 		return nil
 	},
 }

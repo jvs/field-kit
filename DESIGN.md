@@ -111,7 +111,7 @@ All keybindings call into the `kit` binary. The binary handles whether to open a
 | `alt+f` | Open today's field notes (most recent, or create new) | fullscreen session "field notes" |
 | `alt+F` | Create new field notes file for today, open it | fullscreen session "field notes" |
 | `alt+d` | Open junk drawer tree view in nvim | popup or session |
-| `alt+D` | Prompt for topic/item, create file, open in insert mode | popup |
+| `alt+D` | Prompt for topic and item via tmux status bar, create file, open in insert mode | tmux command-prompt |
 | `alt+s` | Open staging calculator | popup |
 | `alt+S` | Flush staging calculator, open new stage | popup |
 
@@ -175,7 +175,8 @@ All files are staged (`git add -A`) before each commit.
 
 - Always opens in a **tmux popup**.
 - `kit open todo` — if `stage.md` is non-empty, open it. Otherwise open `list.md`.
-- `kit open todo --list` — open `list.md` directly.
+- `kit open todo --stage` — always open `stage.md`, even if empty.
+- `kit open todo --list` — always open `list.md`.
 - `kit flush todo` — prepend contents of `stage.md` to the top of `list.md`, then clear `stage.md`.
 
 ### Auto-flush
@@ -225,7 +226,8 @@ When opening the field notes session, check if there are files in `today/` from 
 ### Behavior
 
 - `kit open junk` — open `~/kit/junk/` as a directory in nvim. Whatever the user's nvim config does with a directory (netrw, neo-tree, oil, etc.) is their business.
-- `kit open junk --new` — prompt the user for `topic/item` (in the terminal), create the file (appending a numeric suffix if the name already exists, e.g., `item-2.md`), and open it in nvim in insert mode.
+- `kit open junk --topic=<t> --item=<i>` — create `junk/<topic>/<item>` and open it in nvim in insert mode. Empty topic defaults to `scratch`; empty item defaults to `item`. Appends a numeric suffix if the name already exists (e.g. `item-2`). This is the form used by the tmux keybinding.
+- `kit open junk --new` — CLI fallback: prompts for topic and item via stdin, then behaves as above.
 
 ### No flushing
 
