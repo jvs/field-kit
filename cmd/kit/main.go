@@ -34,7 +34,9 @@ func init() {
 		initCmd,
 		setupCmd,
 		openCmd,
+		toggleCmd,
 		flushCmd,
+		flushReopenCmd,
 		statusCmd,
 		installCmd,
 		uninstallCmd,
@@ -177,11 +179,7 @@ func runSetup(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("finding kit binary: %w", err)
-	}
-	if err := tmux.WriteKeybindingsFile(keybindingsPath, self); err != nil {
+	if err := tmux.WriteKeybindingsFile(keybindingsPath); err != nil {
 		return fmt.Errorf("writing keybindings: %w", err)
 	}
 	tmuxConfPath, err := tmux.TmuxConfPath()
@@ -219,11 +217,12 @@ func runSetup(cmd *cobra.Command, args []string) error {
 // --- kit open ---
 
 var (
-	openList  bool
-	openStage bool
-	openNew   bool
-	openTopic string
-	openItem  string
+	openList   bool
+	openStage  bool
+	openNew    bool
+	openInsert bool
+	openTopic  string
+	openItem   string
 )
 
 var openCmd = &cobra.Command{
@@ -244,6 +243,9 @@ var openCmd = &cobra.Command{
 		}
 		if openNew {
 			flags = append(flags, "--new")
+		}
+		if openInsert {
+			flags = append(flags, "--insert")
 		}
 		if openTopic != "" {
 			flags = append(flags, "--topic="+openTopic)
@@ -269,9 +271,32 @@ var openCmd = &cobra.Command{
 func init() {
 	openCmd.Flags().BoolVar(&openList, "list", false, "Open the combined list (todo only)")
 	openCmd.Flags().BoolVar(&openStage, "stage", false, "Open the staging file (todo only)")
+	openCmd.Flags().BoolVar(&openInsert, "insert", false, "Open in insert mode (todo only)")
 	openCmd.Flags().BoolVar(&openNew, "new", false, "Prompt for topic/item and create a new junk file (CLI fallback)")
 	openCmd.Flags().StringVar(&openTopic, "topic", "", "Topic for new junk file (default: scratch)")
 	openCmd.Flags().StringVar(&openItem, "item", "", "Item name for new junk file (default: item)")
+}
+
+// --- kit toggle ---
+
+var toggleCmd = &cobra.Command{
+	Use:   "toggle <tool>",
+	Short: "Toggle a tool's popup open or closed",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		switch args[0] {
+		case "todo":
+			return todo.Toggle(cfg)
+		case "junk":
+			return junk.Toggle(cfg)
+		default:
+			return fmt.Errorf("toggle not supported for %q", args[0])
+		}
+	},
 }
 
 // --- kit flush ---
@@ -302,6 +327,26 @@ var flushCmd = &cobra.Command{
 			return calc.Flush(cfg)
 		default:
 			return fmt.Errorf("unknown tool %q (choices: todo, notes, calc, all)", args[0])
+		}
+	},
+}
+
+// --- kit flush-reopen ---
+
+var flushReopenCmd = &cobra.Command{
+	Use:   "flush-reopen <tool>",
+	Short: "Flush and reopen — used by keybindings to flush then show the right file",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		switch args[0] {
+		case "todo":
+			return todo.FlushAndReopen(cfg)
+		default:
+			return fmt.Errorf("flush-reopen not supported for %q", args[0])
 		}
 	},
 }
@@ -377,11 +422,7 @@ var tmuxConfCmd = &cobra.Command{
 	Use:   "tmux-conf",
 	Short: "Print the tmux keybinding config to stdout",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		self, err := os.Executable()
-		if err != nil {
-			return fmt.Errorf("finding kit binary: %w", err)
-		}
-		fmt.Print(tmux.KeybindingsContent(self))
+		fmt.Print(tmux.KeybindingsContent())
 		return nil
 	},
 }

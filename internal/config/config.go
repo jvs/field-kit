@@ -17,6 +17,8 @@ type Config struct {
 	NotesFlushTime   string `toml:"notes_flush_time"`
 	TodoFlushTimeout int    `toml:"todo_flush_timeout"`
 	CommitInterval   int    `toml:"commit_interval"`
+	PopupSession     string `toml:"popup_session"`
+	CleanupKeys      string `toml:"cleanup_keys"`
 }
 
 func Defaults() Config {
@@ -31,6 +33,7 @@ func Defaults() Config {
 		NotesFlushTime:   "04:00",
 		TodoFlushTimeout: 120,
 		CommitInterval:   60,
+		PopupSession:     "__kit__",
 	}
 }
 

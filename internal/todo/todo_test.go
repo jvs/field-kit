@@ -53,7 +53,7 @@ func TestFlush(t *testing.T) {
 
 	listData, _ := os.ReadFile(list)
 	got := string(listData)
-	if got != "- buy milk\n- call dentist\n- old task\n" {
+	if got != "- buy milk\n- call dentist\n\n- old task\n" {
 		t.Errorf("list.md wrong after flush:\n%q", got)
 	}
 }

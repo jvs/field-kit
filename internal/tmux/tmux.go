@@ -6,21 +6,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
-// KeybindingsContent returns the tmux keybinding config as a string,
-// with the absolute path to the kit binary embedded so tmux's shell
-// environment doesn't need kit in PATH.
-func KeybindingsContent(kitBin string) string {
-	return fmt.Sprintf(`bind -n M-g run-shell "%[1]s open todo"
-bind -n M-G run-shell "%[1]s flush todo && %[1]s open todo --list"
-bind -n M-f run-shell "%[1]s open notes"
-bind -n M-F run-shell "%[1]s open notes --new"
-bind -n M-d run-shell "%[1]s open junk"
-bind -n M-D command-prompt -p "topic:,item:" "run-shell '%[1]s open junk --topic=%%1 --item=%%2'"
-bind -n M-s run-shell "%[1]s open calc"
-bind -n M-S run-shell "%[1]s flush calc && %[1]s open calc"
-`, kitBin)
+// KeybindingsContent returns the tmux keybinding config as a string.
+func KeybindingsContent() string {
+	return `bind -n M-g run-shell "kit toggle todo"
+bind -n M-G run-shell "kit flush-reopen todo"
+bind -n M-f run-shell "kit open notes"
+bind -n M-F run-shell "kit open notes --new"
+bind -n M-d run-shell "kit toggle junk"
+bind -n M-D command-prompt -p "topic:,item:" "run-shell 'kit open junk --topic=%1 --item=%2'"
+bind -n M-s run-shell "kit open calc"
+bind -n M-S run-shell "kit flush calc && kit open calc"
+`
 }
 
 // KeybindingsFilePath returns ~/.config/kit/keybindings.tmux.
@@ -33,16 +32,16 @@ func KeybindingsFilePath() (string, error) {
 }
 
 // WriteKeybindingsFile writes the keybinding config to path, creating parent dirs as needed.
-func WriteKeybindingsFile(path, kitBin string) error {
+func WriteKeybindingsFile(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("creating keybindings dir: %w", err)
 	}
-	return os.WriteFile(path, []byte(KeybindingsContent(kitBin)), 0644)
+	return os.WriteFile(path, []byte(KeybindingsContent()), 0644)
 }
 
 // SourceFileLine returns the line to add to ~/.tmux.conf.
 func SourceFileLine(keybindingsPath string) string {
-	return fmt.Sprintf("source-file %s", keybindingsPath)
+	return fmt.Sprintf(`if-shell "[ -f %s ]" "source-file %s"`, keybindingsPath, keybindingsPath)
 }
 
 // TmuxConfPath returns ~/.tmux.conf.
@@ -71,7 +70,7 @@ func AddSourceFileLine(tmuxConfPath, keybindingsPath string) (bool, error) {
 	if len(content) > 0 && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	content += line + "\n"
+	content += "\n# Field Kit keybindings\n" + line + "\n"
 	if err := os.WriteFile(tmuxConfPath, []byte(content), 0644); err != nil {
 		return false, fmt.Errorf("writing tmux.conf: %w", err)
 	}
@@ -90,9 +89,17 @@ func RemoveSourceFileLine(tmuxConfPath, keybindingsPath string) error {
 	lines := strings.Split(string(data), "\n")
 	var out []string
 	for _, l := range lines {
-		if !strings.Contains(l, keybindingsPath) {
-			out = append(out, l)
+		if strings.Contains(l, keybindingsPath) {
+			// Remove the preceding comment and any blank line before it.
+			if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "# Field Kit keybindings" {
+				out = out[:len(out)-1]
+			}
+			if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+				out = out[:len(out)-1]
+			}
+			continue
 		}
+		out = append(out, l)
 	}
 	result := strings.Join(out, "\n")
 	// Ensure we don't leave a trailing blank line from the removal
@@ -109,61 +116,124 @@ func OpenPopup(shellCmd string) error {
 	return c.Run()
 }
 
-// OpenPopupTracked opens shellCmd in a tmux popup and writes the popup's pane ID
-// to paneFile on startup. Deletes paneFile when the popup closes.
-// If not inside tmux, runs shellCmd directly (no paneFile is written).
-func OpenPopupTracked(shellCmd, paneFile string) error {
-	if os.Getenv("TMUX") == "" {
-		return runDirect(shellCmd)
-	}
-	// The wrapper records the popup's own pane ID, then runs the real command.
-	// The trap ensures the pane file is cleaned up even if the command exits abnormally.
-	wrapped := fmt.Sprintf(
-		"tmux display-message -p '#{pane_id}' > '%s'; trap 'rm -f \"%s\"' EXIT; %s",
-		paneFile, paneFile, shellCmd,
-	)
-	c := exec.Command("tmux", "popup", "-E", "-w", "80%", "-h", "80%", wrapped)
-	return c.Run()
-}
-
-// KillTrackedPopup reads paneFile and kills the recorded tmux pane.
-// Safe to call when no popup is open — missing or empty paneFile is a no-op.
-func KillTrackedPopup(paneFile string) error {
-	data, err := os.ReadFile(paneFile)
-	if os.IsNotExist(err) {
+// EnsureSession creates a detached tmux session if it doesn't already exist.
+func EnsureSession(name string) error {
+	if exec.Command("tmux", "has-session", "-t", name).Run() == nil {
 		return nil
 	}
+	out, err := exec.Command("tmux", "new-session", "-d", "-s", name).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("reading pane file: %w", err)
+		return fmt.Errorf("creating session %q: %w\n%s", name, err, out)
 	}
-	paneID := strings.TrimSpace(string(data))
-	if paneID == "" {
-		return nil
-	}
-	os.Remove(paneFile)
-	// Ignore error — pane may have already closed normally.
-	exec.Command("tmux", "kill-pane", "-t", paneID).Run()
 	return nil
 }
 
-// OpenSession switches to or creates a named fullscreen tmux session running shellCmd.
-// If the session already exists, switches to it without changing what's running.
-// If not inside tmux, runs shellCmd directly.
-func OpenSession(name, shellCmd string) error {
-	if os.Getenv("TMUX") == "" {
-		return runDirect(shellCmd)
+// WindowExists returns true if the named window exists in the session.
+func WindowExists(session, window string) bool {
+	out, err := exec.Command("tmux", "list-windows", "-t", session, "-F", "#{window_name}").Output()
+	if err != nil {
+		return false
 	}
-	check := exec.Command("tmux", "has-session", "-t", name)
-	if check.Run() != nil {
-		// Session doesn't exist — create it detached
-		create := exec.Command("tmux", "new-session", "-d", "-s", name, shellCmd)
-		if out, err := create.CombinedOutput(); err != nil {
-			return fmt.Errorf("creating tmux session %q: %w\n%s", name, err, out)
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == window {
+			return true
 		}
 	}
-	sw := exec.Command("tmux", "switch-client", "-t", name)
-	if out, err := sw.CombinedOutput(); err != nil {
-		return fmt.Errorf("switching to tmux session %q: %w\n%s", name, err, out)
+	return false
+}
+
+// NewDetachedWindow creates a new detached window in session running shellCmd with cwd.
+func NewDetachedWindow(session, window, cwd, shellCmd string) error {
+	out, err := exec.Command("tmux", "new-window", "-d", "-t", session, "-n", window, "-c", cwd, shellCmd).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("creating window %q in %q: %w\n%s", window, session, err, out)
+	}
+	return nil
+}
+
+// ShowSessionPopup displays session:window as a popup overlay via display-popup.
+// Returns after the user detaches from the popup.
+func ShowSessionPopup(session, window string) error {
+	target := session + ":" + window
+	out, err := exec.Command("tmux", "display-popup", "-h", "80%", "-w", "80%", "-EE",
+		"tmux attach-session -t '"+target+"'").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("showing popup %q: %w\n%s", target, err, out)
+	}
+	return nil
+}
+
+// CurrentSession returns the name of the current tmux session.
+func CurrentSession() string {
+	out, err := exec.Command("tmux", "display-message", "-p", "#{session_name}").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// CurrentWindow returns the name of the current tmux window.
+func CurrentWindow() string {
+	out, err := exec.Command("tmux", "display-message", "-p", "#{window_name}").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// DetachClient detaches the current tmux client, closing any popup overlay.
+func DetachClient() error {
+	return exec.Command("tmux", "detach-client").Run()
+}
+
+// SelectWindow switches to a named window within a session.
+// Use this when already inside the session to avoid nested popups.
+func SelectWindow(session, window string) error {
+	out, err := exec.Command("tmux", "select-window", "-t", session+":"+window).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("selecting window %q in %q: %w\n%s", window, session, err, out)
+	}
+	return nil
+}
+
+// ForceCloseWindow detaches all clients from session and kills the named window.
+// Used before flushing to ensure no editor has the file open, and to close
+// any popup overlay showing the window.
+func ForceCloseWindow(session, window string) {
+	exec.Command("tmux", "detach-client", "-s", session).Run()
+	exec.Command("tmux", "kill-window", "-t", session+":"+window).Run()
+}
+
+// PaneCurrentCommand returns the name of the foreground process running in the
+// named window (e.g. "nvim"), or "" on error.
+func PaneCurrentCommand(session, window string) string {
+	out, err := exec.Command("tmux", "display-message", "-t", session+":"+window,
+		"-p", "#{pane_current_command}").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// GracefulCloseWindow sends cleanupKeys to the window first if the editor is
+// currently the foreground process, then force-closes it. If cleanupKeys is
+// empty the behaviour is identical to ForceCloseWindow.
+func GracefulCloseWindow(session, window, editor, cleanupKeys string) {
+	if cleanupKeys != "" && editor != "" {
+		editorBin := filepath.Base(strings.Fields(editor)[0])
+		if PaneCurrentCommand(session, window) == editorBin {
+			SendKeys(session, window, cleanupKeys)
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	ForceCloseWindow(session, window)
+}
+
+// SendKeys sends a key sequence to a tmux window.
+func SendKeys(session, window, keys string) error {
+	out, err := exec.Command("tmux", "send-keys", "-t", session+":"+window, keys, "").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("send-keys to %s:%s: %w\n%s", session, window, err, out)
 	}
 	return nil
 }

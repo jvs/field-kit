@@ -106,8 +106,8 @@ All keybindings call into the `kit` binary. The binary handles whether to open a
 
 | Key | Action | Tmux style |
 |-----|--------|------------|
-| `alt+g` | Open staging todo (or combined list if stage is empty) | popup |
-| `alt+G` | Flush staging todo → combined list, open combined list | popup |
+| `alt+g` | Toggle staging todo popup (open if closed, close if open) | popup |
+| `alt+G` | Close popup if open, flush stage → list, open fresh stage | popup |
 | `alt+f` | Open today's field notes (most recent, or create new) | fullscreen session "field notes" |
 | `alt+F` | Create new field notes file for today, open it | fullscreen session "field notes" |
 | `alt+d` | Open junk drawer tree view in nvim | popup or session |
@@ -344,6 +344,10 @@ todo_flush_timeout = 120
 
 # Auto-commit interval in minutes (default: 60)
 commit_interval = 60
+
+# Tmux session used for popup tool windows (default: __kit__)
+# Set to __popups__ to share an existing popup session.
+popup_session = "__kit__"
 ```
 
 ---

@@ -12,6 +12,8 @@ import (
 	"github.com/jvs/field-kit/internal/tmux"
 )
 
+const windowName = "kit-junk"
+
 func Open(cfg config.Config, args []string) error {
 	dataDir, err := config.DataDirPath(cfg.DataDir)
 	if err != nil {
@@ -24,19 +26,47 @@ func Open(cfg config.Config, args []string) error {
 
 	switch {
 	case topic != "" || item != "":
-		// Called from the tmux command-prompt keybinding with explicit values.
 		return openFile(cfg, dataDir, junkDir, topic, item)
 	case contains(args, "--new"):
-		// CLI fallback: prompt via stdin.
 		return openNewInteractive(cfg, dataDir, junkDir)
 	default:
-		// Browse mode: open junk directory in nvim.
-		cmd := fmt.Sprintf("cd '%s' && %s '%s'", junkDir, cfg.Editor, junkDir)
-		if err := tmux.OpenPopup(cmd); err != nil {
-			return err
-		}
-		return gitutil.MaybeCommit(dataDir, "auto: junk", false, cfg.CommitInterval)
+		return browse(cfg, dataDir, junkDir)
 	}
+}
+
+func Toggle(cfg config.Config) error {
+	if tmux.CurrentSession() == cfg.PopupSession {
+		cur := tmux.CurrentWindow()
+		tmux.DetachClient()
+		if cur == windowName {
+			return nil // same tool — just close
+		}
+		// Different kit window was showing — reopen junk after closing.
+	}
+	return Open(cfg, nil)
+}
+
+func browse(cfg config.Config, dataDir, junkDir string) error {
+	if os.Getenv("TMUX") == "" {
+		cmd := fmt.Sprintf("cd '%s' && %s .", junkDir, cfg.Editor)
+		return tmux.RunDirect(cmd)
+	}
+
+	if err := tmux.EnsureSession(cfg.PopupSession); err != nil {
+		return err
+	}
+
+	// Always start fresh so the tree reflects the current directory state.
+	tmux.GracefulCloseWindow(cfg.PopupSession, windowName, cfg.Editor, cfg.CleanupKeys)
+	cmd := fmt.Sprintf("cd '%s' && %s .; tmux detach-client", junkDir, cfg.Editor)
+	if err := tmux.NewDetachedWindow(cfg.PopupSession, windowName, junkDir, cmd); err != nil {
+		return err
+	}
+
+	if err := tmux.ShowSessionPopup(cfg.PopupSession, windowName); err != nil {
+		return err
+	}
+	return gitutil.MaybeCommit(dataDir, "auto: junk", false, cfg.CommitInterval)
 }
 
 // openNewInteractive prompts for topic and item via stdin, then opens the file.
@@ -58,7 +88,7 @@ func openNewInteractive(cfg config.Config, dataDir, junkDir string) error {
 	return openFile(cfg, dataDir, junkDir, strings.TrimSpace(topic), strings.TrimSpace(item))
 }
 
-// openFile creates the file at junk/<topic>/<item> and opens it in the editor.
+// openFile creates the file at junk/<topic>/<item> and opens it in a popup.
 func openFile(cfg config.Config, dataDir, junkDir, topic, item string) error {
 	if topic == "" {
 		topic = "scratch"
@@ -84,7 +114,6 @@ func openFile(cfg config.Config, dataDir, junkDir, topic, item string) error {
 }
 
 // uniquePath returns path if it doesn't already exist, otherwise appends -2, -3, etc.
-// Any stat error (including "not a directory") is treated as "not exists".
 func uniquePath(path string) string {
 	if _, err := os.Stat(path); err != nil {
 		return path
@@ -99,7 +128,6 @@ func uniquePath(path string) string {
 	}
 }
 
-// argValue extracts the value from a "--key=value" arg.
 func argValue(args []string, key string) string {
 	prefix := key + "="
 	for _, a := range args {
