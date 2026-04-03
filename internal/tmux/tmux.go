@@ -13,8 +13,8 @@ import (
 func KeybindingsContent() string {
 	return `bind -n M-g run-shell "kit toggle todo"
 bind -n M-G run-shell "kit flush-reopen todo"
-bind -n M-f run-shell "kit open notes"
-bind -n M-F run-shell "kit open notes --new"
+bind -n M-f if-shell "[ '#{session_name}' = 'field notes' ]" "switch-client -l" "run-shell 'kit open notes' \; switch-client -t 'field notes'"
+bind -n M-F run-shell "kit open notes --new" \; switch-client -t "field notes"
 bind -n M-d run-shell "kit toggle junk"
 bind -n M-D command-prompt -p "topic:,item:" "run-shell 'kit open junk --topic=%1 --item=%2'"
 bind -n M-s run-shell "kit open calc"
@@ -116,14 +116,29 @@ func OpenPopup(shellCmd string) error {
 	return c.Run()
 }
 
+// SessionExists returns true if a tmux session with the given name exists.
+func SessionExists(name string) bool {
+	return exec.Command("tmux", "has-session", "-t", name).Run() == nil
+}
+
 // EnsureSession creates a detached tmux session if it doesn't already exist.
 func EnsureSession(name string) error {
-	if exec.Command("tmux", "has-session", "-t", name).Run() == nil {
+	if SessionExists(name) {
 		return nil
 	}
 	out, err := exec.Command("tmux", "new-session", "-d", "-s", name).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("creating session %q: %w\n%s", name, err, out)
+	}
+	return nil
+}
+
+// NewSessionWithWindow creates a detached session with a single named window
+// running shellCmd. No default shell window is created.
+func NewSessionWithWindow(session, window, cwd, shellCmd string) error {
+	out, err := exec.Command("tmux", "new-session", "-d", "-s", session, "-n", window, "-c", cwd, shellCmd).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("creating session %q: %w\n%s", session, err, out)
 	}
 	return nil
 }
@@ -186,6 +201,15 @@ func DetachClient() error {
 	return exec.Command("tmux", "detach-client").Run()
 }
 
+// SwitchClient switches the current tmux client to the named session.
+func SwitchClient(session string) error {
+	out, err := exec.Command("tmux", "switch-client", "-t", session).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("switching to session %q: %w\n%s", session, err, out)
+	}
+	return nil
+}
+
 // SelectWindow switches to a named window within a session.
 // Use this when already inside the session to avoid nested popups.
 func SelectWindow(session, window string) error {
@@ -194,6 +218,12 @@ func SelectWindow(session, window string) error {
 		return fmt.Errorf("selecting window %q in %q: %w\n%s", window, session, err, out)
 	}
 	return nil
+}
+
+// KillWindow kills the named window without detaching clients from the session.
+// Use this for non-popup sessions where detaching would kick the user out.
+func KillWindow(session, window string) {
+	exec.Command("tmux", "kill-window", "-t", session+":"+window).Run()
 }
 
 // ForceCloseWindow detaches all clients from session and kills the named window.
